@@ -1,54 +1,78 @@
-#Initialiser les librairies nécessaires
-import sqlite3                             # librairie SQLite pour interagir avec la base de données 
+# Initialiser les librairies nécessaires
+import hmac                                # v1.2 : comparaison de clés sans fuite d'information
+import os                                  # v1.2 : lecture de la clé dans une variable d'environnement
+import sqlite3                             # librairie SQLite pour interagir avec la base de données
 from contextlib import closing             # pour fermer automatiquement la connexion à la base SQLite
-from flask import Flask, jsonify, request  # librairie Flask pour créer l'API REST (flask créé un serveur web, jsonify transforme les donnnées python en JSON, request lit la requête reçue par le serveur)
+from flask import Flask, jsonify, request  # Flask crée le serveur, jsonify renvoie du JSON, request lit la requête reçue
 
-
-#Création de l'application Flask et définition des routes de l'API REST.
+# Création de l'application Flask.
 app = Flask(__name__)
 
-# Défintion d'une clé fictive utilisée pour l'exercice en local.
-CLE_TEST = "test-final-bookworld"
+# v1.2 : la clé n'est plus écrite dans le code. Elle est lue dans la variable
+# d'environnement BOOKWORLD_API_KEY, définie avant de lancer l'API.
+NOM_VARIABLE_CLE = "BOOKWORLD_API_KEY"
+BASE = "file:bookworld_final.db?mode=ro"   # base ouverte en lecture seule
+
+
+def cle_valide(cle_recue):
+    """v1.2 : vérifier la clé reçue dans l'en-tête X-API-Key."""
+    cle_attendue = os.environ.get(NOM_VARIABLE_CLE)
+    if not cle_attendue or not cle_recue:
+        return False
+    # compare_digest compare en temps constant : on ne peut pas deviner la clé
+    # caractère par caractère en mesurant le temps de réponse.
+    return hmac.compare_digest(cle_recue, cle_attendue)
 
 
 @app.route("/health", methods=["GET"])
 def health():
-    """Vérifier que le serveur Flask répond."""
-    return jsonify({"status": "ok"})
+    """v1.2 : vérifier que le serveur répond ET que la base est lisible."""
+    try:
+        with closing(sqlite3.connect(BASE, uri=True)) as connexion:
+            connexion.execute("SELECT 1 FROM sales_by_country LIMIT 1").fetchone()
+    except sqlite3.Error:
+        # 503 : le service est indisponible (base absente ou illisible).
+        return jsonify({"status": "error", "database": "indisponible"}), 503
+    return jsonify({"status": "ok", "database": "ok"})
 
-#L'application Flask expose une route /sales-by-country qui renvoie le récapitulatif des ventes par pays.
+
 @app.route("/sales-by-country", methods=["GET"])
 def sales_by_country():
     """Renvoyer le récapitulatif des ventes par pays."""
+    # v1.2 : la clé est lue dans l'en-tête HTTP, plus dans l'URL (?key=).
+    # Une clé passée dans l'URL est ignorée, donc refusée.
+    if not cle_valide(request.headers.get("X-API-Key")):
+        return jsonify({
+            "error": "Clé API manquante ou incorrecte. Transmettre la clé dans l'en-tête X-API-Key."
+        }), 401
 
-    # Lire la valeur de key dans l'URL, après ?key=. (si aucun paramètre n'est fourni, cle_recue vaut None)
-    cle_recue = request.args.get("key")
-
-    # Intégrer le cas où la clé est absente ou incorrecte, pour renoyer un code d'erreur 401
-    if cle_recue != CLE_TEST:
-        return jsonify({"error": "Clé API manquante ou incorrecte."}), 401
-
-    # sinon on ouvre la base de données en lecture seule et on ferme la connexion après usage, même en cas d'erreur.
-    with closing(sqlite3.connect("file:bookworld_final.db?mode=ro", uri=True)) as connexion:
+    with closing(sqlite3.connect(BASE, uri=True)) as connexion:
         # Chaque ligne du résultat donne accès aux valeurs par nom de colonne.
         connexion.row_factory = sqlite3.Row
 
-        # Ajouter le nom du pays aux totaux déjà calculés dans la base.
+        # Les 6 champs de la v1.0 sont conservés (montants TTC) ;
+        # v1.1 : ajout du taux de TVA et des montants HT et TVA.
         lignes = connexion.execute("""
             SELECT s.country_code, c.country_name, s.total_orders,
-                   s.total_quantity, s.total_revenue_gbp, s.total_revenue_eur
+                   s.total_quantity, s.total_revenue_gbp, s.total_revenue_eur,
+                   c.vat_rate,
+                   s.total_revenue_ht_gbp, s.total_vat_gbp,
+                   s.total_revenue_ht_eur, s.total_vat_eur
             FROM sales_by_country AS s
             JOIN countries AS c ON c.country_code = s.country_code
             ORDER BY s.country_code
-        """).fetchall()                                                          #Récupère toutes les lignes du résultat de la requête SQL.
+        """).fetchall()
 
-    # Transformer chaque ligne SQLite en dictionnaire Python.
-    donnees = [dict(ligne) for ligne in lignes]
-
-    # Renvoyer la liste en JSON. Flask renvoie le statut HTTP 200 par défaut.
-    return jsonify(donnees)
+    # Transformer chaque ligne SQLite en dictionnaire Python, puis en JSON (statut 200).
+    return jsonify([dict(ligne) for ligne in lignes])
 
 
 # Démarrer Flask quand on lance directement api.py depuis PowerShell.
 if __name__ == "__main__":
+    # v1.2 : refuser de démarrer sans clé configurée, avec un message clair.
+    if not os.environ.get(NOM_VARIABLE_CLE):
+        raise SystemExit(
+            f"Définir la variable d'environnement {NOM_VARIABLE_CLE} avant de lancer l'API, "
+            f'par exemple : $env:{NOM_VARIABLE_CLE} = "test-final-bookworld"'
+        )
     app.run(host="127.0.0.1", port=5000)
