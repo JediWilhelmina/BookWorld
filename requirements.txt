@@ -1,0 +1,5 @@
+#bibliothèques sont importées dans pipeline.py et api.py avec les versions suivantes :
+pandas==2.3.3
+requests==2.32.5
+beautifulsoup4==4.13.5
+flask==3.1.2
